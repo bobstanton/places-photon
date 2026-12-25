@@ -1,8 +1,10 @@
+import type { BoundedSearchOptions, PartialPlacesResultsCallback, PlaceSearchOptions } from 'places-shared/services';
 import { Place } from "places-shared/place";
 import { Coordinate, PlacesBoundingBox } from "places-shared/geo";
+import { km } from "places-shared/units";
 import { IPlaceExtensionSettings } from "places-shared/settings";
 import { IPlacesService, lookupPlaceWithNearOrInQuery, parseNearQuery } from "places-shared/services";
-import { logger } from "places-shared/utils";
+import { logger, parseCountryCodes } from "places-shared/utils";
 import { PHOTON_BASE_URL, photonRequest } from "./PhotonClient";
 
 const ATTRIBUTION = "© OpenStreetMap contributors";
@@ -49,11 +51,23 @@ export class PhotonApiService implements IPlacesService {
     return params;
   }
 
-  async lookupPlace(query: string): Promise<Place[]> {
+  private searchParams(query: string, options?: PlaceSearchOptions, limit = DEFAULT_LIMIT): URLSearchParams {
+    const params = this.baseParams(limit);
+
+    params.set("q", query);
+    for (const { key, value } of options?.osmExclusions ?? []) {
+      params.append("exclude", value === "*" ? `osm.${key}` : `osm.${key}.${value}`);
+    }
+    for (const code of parseCountryCodes(this.extensionSettings.country, 'upper')) params.append("countrycode", code);
+
+    return params;
+  }
+
+  async lookupPlace(query: string, _onPartialResults?: PartialPlacesResultsCallback, options?: PlaceSearchOptions): Promise<Place[]> {
     return lookupPlaceWithNearOrInQuery(query, {
-      search: searchQuery => this.executeSearch(searchQuery),
+      search: searchQuery => this.executeSearch(searchQuery, options),
       geocodeLocation: (location, mode) => this.geocodeLocationBounds(location, mode),
-      searchInBounds: (searchQuery, bounds) => this.lookupPlaceInBounds(searchQuery, bounds),
+      searchInBounds: (searchQuery, bounds) => this.lookupPlaceInBounds(searchQuery, bounds, undefined, options),
       combineFallbackQuery: (poi, location) => `${poi}, ${location}`,
       filterBoundedResults: true
     });
@@ -69,15 +83,12 @@ export class PhotonApiService implements IPlacesService {
     return (data.features ?? []).map(feature => this.toPlace(feature)).filter((place): place is Place => place !== null);
   }
 
-  // Photon has no bounded-search flag; `bbox` biases results without excluding
-  // them, so the caller's filterBoundedResults does the excluding.
-  async lookupPlaceInBounds(query: string, bounds: PlacesBoundingBox): Promise<Place[]> {
+  async lookupPlaceInBounds(query: string, bounds: PlacesBoundingBox, _onPartialResults?: PartialPlacesResultsCallback, options?: BoundedSearchOptions): Promise<Place[]> {
     try {
-      const parsed = parseNearQuery(query);
+      const parsed = options?.literalName ? null : parseNearQuery(query);
       const searchQuery = parsed ? `${parsed.poi}, ${parsed.location}` : query;
-      const params = this.baseParams();
+      const params = this.searchParams(searchQuery, options);
 
-      params.set("q", searchQuery);
       params.set("bbox", `${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}`);
       const data = await photonRequest<PhotonResponse>(this.baseUrl, "/api/", params);
 
@@ -89,20 +100,14 @@ export class PhotonApiService implements IPlacesService {
     }
   }
 
-  private async executeSearch(query: string): Promise<Place[]> {
-    const params = this.baseParams();
-
-    params.set("q", query);
-    const data = await photonRequest<PhotonResponse>(this.baseUrl, "/api/", params);
+  private async executeSearch(query: string, options?: PlaceSearchOptions): Promise<Place[]> {
+    const data = await photonRequest<PhotonResponse>(this.baseUrl, "/api/", this.searchParams(query, options));
 
     return (data.features ?? []).map(feature => this.toPlace(feature)).filter((place): place is Place => place !== null);
   }
 
   private async geocodeLocationBounds(location: string, mode: 'near' | 'in'): Promise<{ bounds: PlacesBoundingBox } | null> {
-    const params = this.baseParams(1);
-
-    params.set("q", location);
-    const data = await photonRequest<PhotonResponse>(this.baseUrl, "/api/", params);
+    const data = await photonRequest<PhotonResponse>(this.baseUrl, "/api/", this.searchParams(location, undefined, 1));
     const extent = data.features?.[0]?.properties?.extent;
 
     if (!extent) return null;
@@ -111,7 +116,7 @@ export class PhotonApiService implements IPlacesService {
     const bounds = new PlacesBoundingBox(minLat, minLng, maxLat, maxLng);
 
     if (mode === 'near') {
-      bounds.applyPadding(0.5);
+      bounds.applyPaddingKm(km(0.5));
     }
 
     return { bounds };

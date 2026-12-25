@@ -15,7 +15,7 @@ const limiter = new FixedIntervalRateLimiter(1100);
 
 export async function photonRequest<T>(baseUrl: string, path: string, params: URLSearchParams): Promise<T> {
   await limiter.wait();
-  const root = (baseUrl || PHOTON_BASE_URL).replace(/\/+$/, "");
+  const root = baseUrl.replace(/\/+$/, "");
   const response = await requestUrl({ url: `${root}${path}?${params.toString()}`, method: "GET", headers: PHOTON_HEADERS });
 
   if (response.status !== 200) {
