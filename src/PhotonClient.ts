@@ -13,7 +13,7 @@ const PHOTON_HEADERS = {
 // costs one search per second, and the setting exists to point at one.
 const limiter = new FixedIntervalRateLimiter(1100);
 
-export async function photonRequest<T>(baseUrl: string, path: string, params: URLSearchParams): Promise<T> {
+export async function photonRequest(baseUrl: string, path: string, params: URLSearchParams): Promise<unknown> {
   await limiter.wait();
   const root = baseUrl.replace(/\/+$/, "");
   const response = await requestUrl({ url: `${root}${path}?${params.toString()}`, method: "GET", headers: PHOTON_HEADERS });
@@ -22,5 +22,7 @@ export async function photonRequest<T>(baseUrl: string, path: string, params: UR
     throw new Error(`Photon API error: ${response.status}`);
   }
 
-  return response.json as T;
+  const data: unknown = response.json;
+
+  return data;
 }
